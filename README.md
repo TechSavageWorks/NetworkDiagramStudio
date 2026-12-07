@@ -65,16 +65,35 @@ The full feature reference, every walkthrough and the remaining screenshots are 
 
 ## Screenshots
 
-<table>
-  <tr>
-    <td width="50%" align="center"><b>VLAN-marked faceplates, trunks and a port inventory</b><br><img src="docs/images/port-map.png" alt="Current editor showing a fictional switch port map, VLAN and LAG markers, and consecutive port maps before inventories in the sidebar"></td>
-    <td width="50%" align="center"><b>Connection type, speed, thickness, color and captions in one dialog</b><br><img src="docs/images/legend-connections.png" alt="Connection-key properties with integrated cable settings, live line preview and clear buttons"></td>
-  </tr>
-  <tr>
-    <td align="center"><b>Review connection improvements before applying them</b><br><img src="docs/images/organize-connections.png" alt="Organization preview with current and proposed cable length, bends, crossings and drawing footprint"></td>
-    <td align="center"><b>Readable wireless sheets on fixed paper</b><br><img src="docs/images/wireless-paper.png" alt="First of four actual generated readable Letter wireless sheets for a fictional eight-member stack with 32 uplinks"></td>
-  </tr>
-</table>
+Expand a screenshot to view it here without leaving the README.
+
+<details>
+<summary>VLAN-marked faceplates, trunks and a port inventory</summary>
+
+<img src="docs/images/port-map.png" alt="Current editor showing a fictional switch port map, VLAN and LAG markers, and consecutive port maps before inventories in the sidebar">
+
+</details>
+
+<details>
+<summary>Connection type, speed, thickness, color and captions in one dialog</summary>
+
+<img src="docs/images/legend-connections.png" alt="Connection-key properties with integrated cable settings, live line preview and clear buttons">
+
+</details>
+
+<details>
+<summary>Review connection improvements before applying them</summary>
+
+<img src="docs/images/organize-connections.png" alt="Organization preview with current and proposed cable length, bends, crossings and drawing footprint">
+
+</details>
+
+<details>
+<summary>Readable wireless sheets on fixed paper</summary>
+
+<img src="docs/images/wireless-paper.png" alt="First of four actual generated readable Letter wireless sheets for a fictional eight-member stack with 32 uplinks">
+
+</details>
 
 More screenshots are in the [user guide](docs/USER_GUIDE.md#more-screenshots).
 
