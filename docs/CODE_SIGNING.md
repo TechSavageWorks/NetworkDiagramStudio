@@ -40,9 +40,11 @@ The account, identity validation, certificate profile and app registration alrea
 
 1. A federated credential on the `github-codesign` app registration (Certificates & secrets > Federated
    credentials > Add credential, scenario "GitHub Actions deploying Azure resources"): organization
-   `TechSavage1989`, repository `NetworkDiagramStudio`, entity **Branch** `main`. In GitHub's immutable-ID
-   format its subject is `repo:TechSavage1989@44094233/NetworkDiagramStudio@1447863764:ref:refs/heads/main`,
-   audience `api://AzureADTokenExchange`.
+   `TechSavageWorks`, repository `NetworkDiagramStudio`, entity **Branch** `main`. In GitHub's immutable-ID
+   format its subject is `repo:TechSavageWorks@365274365/NetworkDiagramStudio@1447863764:ref:refs/heads/main`,
+   audience `api://AzureADTokenExchange`. (Before the Dec 5, 2026 move it was
+   `repo:TechSavage1989@44094233/...`; signing on main was verified working under TechSavageWorks on
+   Dec 8, 2026, so no Azure change is outstanding.)
 2. The repository variables above.
 
 The app registration already holds the **Artifact Signing Certificate Profile Signer** role, so no new role is
