@@ -1,0 +1,232 @@
+name: Validate portable builds
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'core = quick core checks plus what changed since the last release; full = every check'
+        type: choice
+        options: [core, full]
+        default: core
+  workflow_call:
+    inputs:
+      mode:
+        description: 'core (default) or full'
+        type: string
+        default: core
+permissions:
+  contents: read
+concurrency:
+  group: validate-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  select:
+    # Pull requests and releases run a quick core set plus the checks for what
+    # changed (since the PR base, or since the previous release). The nightly
+    # workflow runs everything. See scripts/select-checks.mjs.
+    name: Choose checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      node_tests: ${{ steps.pick.outputs.node_tests }}
+      browser_checks: ${{ steps.pick.outputs.browser_checks }}
+      native: ${{ steps.pick.outputs.native }}
+      report_native: ${{ steps.pick.outputs.report_native }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - id: pick
+        env:
+          MODE: ${{ inputs.mode }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          args=()
+          if [ "$MODE" = full ]; then args+=(--full); elif [ -n "$BASE" ]; then args+=(--base "$BASE"); fi
+          node scripts/select-checks.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+  route:
+    # Shared routing: idle SERVER2025 runners first, GitHub-hosted otherwise.
+    uses: TechSavageWorks/.github/.github/workflows/pick-runners.yml@main
+    with:
+      jobs: browser-validation portable
+      hosted-label: windows-2022
+      # The portable build always runs on GitHub's runners: releases sign there
+      # with Azure Artifact Signing, and its real-window WebView test kept
+      # losing the busy SERVER2025 runner. The browser checks still use it.
+      hosted-only: portable
+      use-server: ${{ vars.USE_SERVER2025 }}
+    secrets: inherit
+  browser-validation:
+    needs: [route, select]
+    name: Editor browser validation
+    runs-on: ${{ fromJSON(needs.route.outputs.runners)['browser-validation'] }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Prepare Playwright and installed Microsoft Edge
+        shell: pwsh
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $qaRoot = Join-Path $env:RUNNER_TEMP 'nds-editor-browser-checks'
+          New-Item -ItemType Directory -Path $qaRoot -Force | Out-Null
+          $browserTools = Join-Path $env:RUNNER_TEMP 'nds-browser-tools'
+          npm install --prefix $browserTools --no-audit --no-fund --ignore-scripts playwright@1.62.1 2>&1 | Tee-Object -FilePath (Join-Path $qaRoot 'setup.log')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $modulePath = Join-Path $browserTools 'node_modules/playwright'
+          $packageVersion = (Get-Content (Join-Path $modulePath 'package.json') -Raw | ConvertFrom-Json).version
+          if ($packageVersion -ne '1.62.1') { throw "Unexpected Playwright version: $packageVersion" }
+          $edgeCandidates = @(
+            "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+            "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
+          )
+          $edgePath = $edgeCandidates | Where-Object { Test-Path $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $edgePath) { throw 'The Windows runner does not have Microsoft Edge installed.' }
+          $edgeVersion = (Get-Item $edgePath).VersionInfo.ProductVersion
+          Add-Content -Path $env:GITHUB_ENV -Value "PLAYWRIGHT_MODULE_PATH=$modulePath"
+          Add-Content -Path $env:GITHUB_ENV -Value "BROWSER_EXECUTABLE_PATH=$edgePath"
+          Add-Content -Path $env:GITHUB_ENV -Value "NDS_BROWSER_QA_ROOT=$qaRoot"
+          @{ playwright = $packageVersion; edge = $edgeVersion; executable = $edgePath } | ConvertTo-Json | Set-Content (Join-Path $qaRoot 'toolchain.json')
+          Write-Host "Using Playwright $packageVersion with Microsoft Edge $edgeVersion."
+      - name: Build offline browser application
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/build-web.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify editor controls, previews, cable targeting and exports
+        shell: pwsh
+        env:
+          BROWSER_CHECKS: ${{ needs.select.outputs.browser_checks }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          # The list comes from scripts/select-checks.mjs (FULL_BROWSER for nightly runs).
+          $checks = @($env:BROWSER_CHECKS -split '\s+' | Where-Object { $_ } | ForEach-Object { @{ name = $_; script = "tests/browser-$_.mjs" } })
+          if (!$checks.Count) { throw 'No browser checks were selected.' }
+          $results = @()
+          foreach ($check in $checks) {
+            $env:NDS_QA_OUTPUT = Join-Path $env:NDS_BROWSER_QA_ROOT $check.name
+            New-Item -ItemType Directory -Path $env:NDS_QA_OUTPUT -Force | Out-Null
+            Write-Host "Running $($check.script)"
+            & node $check.script 2>&1 | Tee-Object -FilePath (Join-Path $env:NDS_QA_OUTPUT 'run.log')
+            $code = $LASTEXITCODE
+            $results += @{ name = $check.name; exitCode = $code }
+          }
+          $results | ConvertTo-Json | Set-Content (Join-Path $env:NDS_BROWSER_QA_ROOT 'checks.json')
+          $failures = @($results | Where-Object { $_.exitCode -ne 0 })
+          if ($failures.Count) { throw ('Browser validation failed: ' + (($failures | ForEach-Object { $_.name }) -join ', ')) }
+      - name: Upload editor browser checks
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: editor-browser-checks
+          path: ${{ runner.temp }}/nds-editor-browser-checks
+          if-no-files-found: warn
+          retention-days: 14
+  portable:
+    needs: [route, select]
+    name: Windows and browser validation
+    runs-on: ${{ fromJSON(needs.route.outputs.runners).portable }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # Builds of main are Authenticode signed with Azure Artifact Signing once the
+      # repository variables are set (docs/CODE_SIGNING.md). GitHub signs in to Azure
+      # with OIDC, so no password or client secret is stored anywhere. Pull requests
+      # build unsigned.
+      # Full (nightly) runs never sign; only release and main builds do.
+      SIGN: ${{ github.event_name != 'pull_request' && inputs.mode != 'full' && github.ref == 'refs/heads/main' && vars.ARTIFACT_SIGNING_PROFILE != '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        env:
+          # SERVER2025's runner account can't write to Program Files, so install
+          # .NET into the runner's own tool cache there. Empty means the default.
+          DOTNET_INSTALL_DIR: ${{ runner.environment == 'self-hosted' && format('{0}\dotnet', runner.tool_cache) || '' }}
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Check repository and browser engine
+        shell: pwsh
+        env:
+          NODE_TESTS: ${{ needs.select.outputs.node_tests }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/check-repo.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $tests = @($env:NODE_TESTS -split '\s+' | Where-Object { $_ })
+          if (!$tests.Count) { throw 'No Node tests were selected.' }
+          Write-Host "Running $($tests.Count) Node test files."
+          node --test @tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Publish and verify Windows executable
+        shell: pwsh
+        run: ./scripts/build-windows.ps1
+      - name: Sign in to Azure (OIDC)
+        if: env.SIGN == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Sign the executable
+        if: env.SIGN == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\dist\windows\NetworkDiagramStudio.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: NetworkDiagramStudio
+          description-url: https://github.com/${{ github.repository }}
+      - name: Verify the signature
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature dist\windows\NetworkDiagramStudio.exe
+          if ($sig.Status -ne 'Valid' -or -not $sig.TimeStamperCertificate) { throw "Signature check failed: $($sig.Status) $($sig.StatusMessage)" }
+          Write-Host "Signed by: $($sig.SignerCertificate.Subject)"
+          Write-Host "Timestamped by: $($sig.TimeStamperCertificate.Subject)"
+      - name: Report an unsigned main build
+        if: env.SIGN != 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: Write-Output '::warning title=Unsigned build::The ARTIFACT_SIGNING_PROFILE repository variable is not set, so this executable is not signed. See docs/CODE_SIGNING.md.'
+      - name: Verify native switchport report paper media boxes
+        if: needs.select.outputs.report_native == 'true'
+        shell: pwsh
+        run: dotnet run --project tests/report-paper-native/ReportPaperChecks.csproj --configuration Release
+      - name: Package portable web and Windows assets
+        run: python scripts/package-release.py
+      - name: Exercise native window, timers, update and rollback
+        # Runs when the desktop host, updater or packaging changed, and nightly.
+        if: needs.select.outputs.native == 'true'
+        shell: pwsh
+        run: ./tests/desktop/native-check.ps1 -Binary dist/windows/NetworkDiagramStudio.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: portable-release
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 14
